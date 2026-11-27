@@ -50,8 +50,12 @@ export interface ChatParams {
   providerKeys?: Record<string, string>;
   userId?: string;
   difficulty?: number;
-  mode?: 'cost' | 'latency' | 'quality' | 'balanced' | string;
-  constraints?: Record<string, any>;
+  mode?: 'cost' | 'strict_cost' | 'latency' | 'quality' | 'balanced' | string;
+  constraints?: { max_cost_usd?: number; max_latency_ms?: number; [key: string]: any };
+  maxCostUsd?: number;
+  maxLatencyMs?: number;
+  strictCost?: boolean;
+  toolSearch?: 'off' | 'on' | 'auto' | boolean;
   plugins?: Array<Record<string, any>>;
   routerMetadata?: boolean;
   tier?: 'free' | 'pro' | 'team' | 'business' | string;
@@ -90,6 +94,11 @@ export interface ChatResponse {
   router?: {
     request_id?: string;
     latency_ms?: number;
+    estimated_cost_usd?: number | null;
+    expected_cost_usd?: number | null;
+    p_pass?: number;
+    estimated_time_ms?: number | null;
+    constraints?: { status: 'satisfied' | 'relaxed'; feasible_count: number; max_cost_usd?: number; max_latency_ms?: number; prior_attempts_cost_usd?: number; cumulative_cost_usd?: number; remaining_budget_usd?: number; reason?: string };
     features?: Record<string, any>;
     metadata?: Record<string, any>;
     [key: string]: any;
