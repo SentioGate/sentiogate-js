@@ -145,8 +145,8 @@ export class AutoRouter {
     if (plugins !== undefined) payload.plugins = plugins;
     if (routerMetadata) payload.router_metadata = true;
     const extraHeaders = {};
-    if (routerMetadata) extraHeaders['X-Router-Metadata'] = 'enabled';
-    if (cacheBypass) extraHeaders['X-Cache-Bypass'] = 'true';
+    if (routerMetadata) extraHeaders['X-SentioGate-Metadata'] = 'enabled';
+    if (cacheBypass) extraHeaders['X-SentioGate-Cache'] = 'bypass';
     if (allowQueue || extraBody?.allowQueue || extraBody?.allow_queue) extraHeaders['X-SentioGate-Allow-Queue'] = 'true';
     if (stream) extraHeaders['Accept'] = 'text/event-stream';
     return { body: JSON.stringify(payload), headers: this._headers(extraHeaders) };
@@ -269,6 +269,13 @@ export class AutoRouter {
           const data = line.slice(5).trim();
           if (data === '[DONE]') return;
           try { yield JSON.parse(data); } catch { /* keep-alive / partial */ }
+        }
+      }
+      const tail = buf.trim();
+      if (tail.startsWith('data:')) {
+        const data = tail.slice(5).trim();
+        if (data && data !== '[DONE]') {
+          try { yield JSON.parse(data); } catch { /* partial */ }
         }
       }
     } finally {
