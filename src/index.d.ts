@@ -108,9 +108,13 @@ export interface ChatResponse {
 
 export interface OutcomeParams {
   requestId: string;
-  signals: Record<string, boolean>;
+  signals?: Record<string, boolean>;
   provider?: string;
   taskClass?: string;
+  model?: string;
+  success?: boolean;
+  score?: number;
+  latencyMs?: number;
 }
 
 export interface CustomProviderParams {

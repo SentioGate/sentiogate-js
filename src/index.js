@@ -110,6 +110,15 @@ export class AutoRouter {
     return headers;
   }
 
+  /** fetch with this.timeout honored; network/timeout failures become RouterClientError. */
+  async _fetch(url, init = {}) {
+    try {
+      return await fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(this.timeout) });
+    } catch (e) {
+      throw new RouterClientError(`Request failed: ${e.name === 'TimeoutError' ? `timed out after ${this.timeout}ms` : e.message}`);
+    }
+  }
+
   /** Wait the server's Retry-After before another attempt, or return false (never a hot loop: >= 1 s). */
   async _shouldRetry(err, attempt) {
     if (!(err instanceof RouterClientError) || !err.retryable || attempt >= this.maxRetries) return false;
@@ -140,7 +149,10 @@ export class AutoRouter {
     if (hedgingMode !== undefined) payload.hedging_mode = hedgingMode;
     if (hedgeDelayMs !== undefined) payload.hedge_delay_ms = hedgeDelayMs;
     if (difficulty !== undefined) payload.difficulty = difficulty;
-    if (mode !== undefined) payload.mode = mode;
+    if (mode !== undefined) {
+      payload.mode = mode; // legacy field, ignored by current gateway
+      if (payload.route_preference === undefined) payload.route_preference = mode;
+    }
     if (constraints !== undefined) payload.constraints = constraints;
     if (plugins !== undefined) payload.plugins = plugins;
     if (routerMetadata) payload.router_metadata = true;
@@ -300,7 +312,7 @@ export class AutoRouter {
       ...(itemText ? { item_text: itemText } : {}),
       ...extra,
     };
-    const res = await fetch(url, {
+    const res = await this._fetch(url, {
       method: 'POST',
       headers: this._headers(),
       body: JSON.stringify(payload),
@@ -322,7 +334,7 @@ export class AutoRouter {
   async pollBatch(jobId) {
     const cleanId = String(jobId || '').replace(/^\/api\/batch\/poll\//, '').replace(/^\/v1\/batch\/poll\//, '');
     const url = `${this.baseUrl}/v1/batch/poll/${encodeURIComponent(cleanId)}`;
-    const res = await fetch(url, {
+    const res = await this._fetch(url, {
       method: 'GET',
       headers: this._headers(),
     });
@@ -336,8 +348,7 @@ export class AutoRouter {
 
   /**
    * Report an outcome signal for a previous request.
-   * Compatibility only: the hosted gateway answers `{ accepted: false }`; the signal is not stored and does not
-   * change routing.
+   * Requires `model` (or legacy `provider`) plus boolean `success` (or numeric `score`, or legacy `signals`).
    *
    * @param {Object} params
    * @param {string} params.requestId
@@ -346,21 +357,25 @@ export class AutoRouter {
    * @param {string} [params.taskClass]
    * @returns {Promise<Object>}
    */
-  async reportOutcome({ requestId, signals, provider, taskClass }) {
+  async reportOutcome({ requestId, signals, provider, taskClass, model, success, score, latencyMs }) {
     const url = `${this.baseUrl}/v1/outcomes`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: this._headers(),
-      body: JSON.stringify({
-        request_id: requestId,
-        signals,
-        provider,
-        task_class: taskClass,
-      }),
-    });
-    if (!res.ok) {
-      throw new RouterClientError(`Outcome report failed: ${res.status}`);
+    let ok = success;
+    if (ok === undefined && signals && typeof signals === 'object') {
+      const vals = Object.values(signals);
+      if (vals.length) ok = vals.every(Boolean);
     }
+    const body = {
+      request_id: requestId,
+      model: model ?? provider,
+      task_class: taskClass,
+      ...(typeof ok === 'boolean' ? { success: ok } : {}),
+      ...(typeof score === 'number' ? { score } : {}),
+      ...(latencyMs !== undefined ? { latency_ms: latencyMs } : {}),
+      ...(signals ? { signals } : {}),
+      ...(provider ? { provider } : {}),
+    };
+    const res = await this._fetch(url, { method: 'POST', headers: this._headers(), body: JSON.stringify(body) });
+    if (!res.ok) throw await errorFrom(res, 'Outcome report');
     return await res.json();
   }
 
@@ -370,7 +385,7 @@ export class AutoRouter {
    */
   async listModels() {
     const url = `${this.baseUrl}/v1/models`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`List models failed: ${res.status}`);
     const data = await res.json();
     return data.data || [];
@@ -382,7 +397,7 @@ export class AutoRouter {
    */
   async getBenchmarks() {
     const url = `${this.baseUrl}/v1/benchmarks`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Get benchmarks failed: ${res.status}`);
     const data = await res.json();
     return data.benchmarks || [];
@@ -395,7 +410,7 @@ export class AutoRouter {
    */
   async getSessionHandoff(sessionId) {
     const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/handoff`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Get session handoff failed: ${res.status}`);
     return await res.json();
   }
@@ -411,7 +426,7 @@ export class AutoRouter {
    */
   async compactSession({ sessionId, messages, userId = 'default_user' }) {
     const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/compact`;
-    const res = await fetch(url, {
+    const res = await this._fetch(url, {
       method: 'POST',
       headers: this._headers(),
       body: JSON.stringify({ messages, user_id: userId }),
@@ -427,7 +442,7 @@ export class AutoRouter {
    */
   async listCustomProviders(userId = 'default_user') {
     const url = `${this.baseUrl}/v1/custom-providers?user_id=${encodeURIComponent(userId)}`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`List custom providers failed: ${res.status}`);
     const data = await res.json();
     return data.data || [];
@@ -440,7 +455,7 @@ export class AutoRouter {
    */
   async registerCustomProvider(params) {
     const url = `${this.baseUrl}/v1/custom-providers`;
-    const res = await fetch(url, {
+    const res = await this._fetch(url, {
       method: 'POST',
       headers: this._headers(),
       body: JSON.stringify(params),
@@ -457,7 +472,7 @@ export class AutoRouter {
    */
   async deleteCustomProvider(providerId, userId = 'default_user') {
     const url = `${this.baseUrl}/v1/custom-providers/${encodeURIComponent(providerId)}?user_id=${encodeURIComponent(userId)}`;
-    const res = await fetch(url, { method: 'DELETE', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'DELETE', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Delete custom provider failed: ${res.status}`);
     return await res.json();
   }
@@ -468,7 +483,7 @@ export class AutoRouter {
    */
   async getCacheStats() {
     const url = `${this.baseUrl}/v1/cache/stats`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Fetch cache stats failed: ${res.status}`);
     return await res.json();
   }
@@ -479,7 +494,7 @@ export class AutoRouter {
    */
   async clearCache() {
     const url = `${this.baseUrl}/v1/cache`;
-    const res = await fetch(url, { method: 'DELETE', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'DELETE', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Clear cache failed: ${res.status}`);
     return await res.json();
   }
@@ -490,7 +505,7 @@ export class AutoRouter {
    */
   async getCapacityPool() {
     const url = `${this.baseUrl}/v1/capacity`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Fetch capacity pool failed: ${res.status}`);
     return await res.json();
   }
@@ -504,7 +519,7 @@ export class AutoRouter {
    */
   async redeemLicense({ code, userId = 'default_user' }) {
     const url = `${this.baseUrl}/v1/licenses/redeem`;
-    const res = await fetch(url, {
+    const res = await this._fetch(url, {
       method: 'POST',
       headers: this._headers(),
       body: JSON.stringify({ code, user_id: userId }),
@@ -515,13 +530,23 @@ export class AutoRouter {
 
   /**
    * Fetch user active redeemed license voucher.
-   * @param {string} [userId='default_user']
+   * @param {string} [userId] Defaults to the signed-in user.
    * @returns {Promise<Object>}
    */
-  async getUserLicense(userId = 'default_user') {
+  async getUserLicense(userId) {
+    if (!userId) {
+      // The server only allows the caller's own id; resolve it from /v1/auth/me.
+      const meRes = await this._fetch(`${this.baseUrl}/v1/auth/me`, { method: 'GET', headers: this._headers() });
+      if (!meRes.ok) throw new RouterClientError(`Fetch user license failed: ${meRes.status}`, meRes.status);
+      const me = await meRes.json();
+      userId = me?.user?.id;
+      if (!userId) throw new RouterClientError('Fetch user license failed: could not resolve current user id');
+    }
     const url = `${this.baseUrl}/v1/licenses/user/${encodeURIComponent(userId)}`;
-    const res = await fetch(url, { method: 'GET', headers: this._headers() });
+    const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
     if (!res.ok) throw new RouterClientError(`Fetch user license failed: ${res.status}`);
     return await res.json();
   }
 }
+
+export default AutoRouter;
