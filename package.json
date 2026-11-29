@@ -6,6 +6,9 @@
   "main": "./src/index.cjs",
   "module": "./src/index.js",
   "types": "./src/index.d.ts",
+  "bin": {
+    "sentiogate": "./bin/sentiogate.js"
+  },
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
@@ -15,6 +18,7 @@
     }
   },
   "files": [
+    "bin",
     "src",
     "README.md",
     "CHANGELOG.md",
