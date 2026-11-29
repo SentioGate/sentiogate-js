@@ -2,6 +2,14 @@
 
 > Renamed from `@hushamdev/ai-auto-router-sdk`.
 
+## 1.4.0 (2026-11-29)
+
+Added (backwards compatible):
+- One-command `sentiogate` CLI binary (`bin/sentiogate.js`, `src/cli.js`):
+  - `sentiogate run <claude|codex|opencode|aider|goose|gemini>` — launches coding agents with SentioGate env vars injected ephemerally (`--model`, `--base-url`, `--api-key-env`, `--dry-run`, `-- <args...>`).
+  - `sentiogate configure <tool>` — safely merges SentioGate configuration into Claude Code, Codex CLI, OpenCode, and Aider config files (`0600` permissions), or prints setup snippets for Cline and Cursor.
+  - `sentiogate doctor` — verifies API key configuration and `/health` connectivity.
+
 ## 1.3.0 (2026-11-03)
 
 Breaking:
