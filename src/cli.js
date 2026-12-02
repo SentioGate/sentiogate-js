@@ -96,6 +96,16 @@ export const TOOLS = {
     cmd: null,
     configPath: null,
   },
+  kilocode: {
+    name: 'Kilo Code',
+    cmd: null,
+    configPath: null,
+  },
+  windsurf: {
+    name: 'Windsurf',
+    cmd: null,
+    configPath: null,
+  },
 };
 
 export function parseCliArgs(argv) {
@@ -108,6 +118,7 @@ export function parseCliArgs(argv) {
     apiKeyEnv: 'SENTIOGATE_API_KEY',
     apiKey: null,
     dryRun: false,
+    json: false,
   };
   let passthrough = [];
 
@@ -118,6 +129,7 @@ export function parseCliArgs(argv) {
       break;
     }
     if (a === '--dry-run') { flags.dryRun = true; continue; }
+    if (a === '--json') { flags.json = true; continue; }
     if (a === '--help' || a === '-h') { return { command: 'help', positionals: [], flags, passthrough: [] }; }
     if (a === '--model' && i + 1 < args.length) { flags.model = args[++i]; continue; }
     if (a.startsWith('--model=')) { flags.model = a.slice('--model='.length); continue; }
@@ -221,8 +233,8 @@ export function buildConfigurePlan(toolId, { baseUrl = DEFAULT_BASE_URL, apiKey 
     };
   }
 
-  // Manual / snippet-only tools (cline, cursor, goose, gemini)
-  const snippet = toolId === 'cline' || toolId === 'cursor'
+  // Manual / snippet-only tools (cline, cursor, kilocode, windsurf, goose, gemini)
+  const snippet = toolId === 'cline' || toolId === 'cursor' || toolId === 'kilocode' || toolId === 'windsurf'
     ? [
         `${tool.name} configuration:`,
         `  API Provider: OpenAI Compatible`,
@@ -238,13 +250,49 @@ export function buildConfigurePlan(toolId, { baseUrl = DEFAULT_BASE_URL, apiKey 
   return { mode: 'manual', filePath: null, content: `${snippet}\n` };
 }
 
+export function formatGainReport(data = {}) {
+  const fmtUsd = (n) => `$${(Number(n) || 0).toFixed(4)}`;
+  const fmtNum = (n) => (Number(n) || 0).toLocaleString('en-US');
+  const lines = [
+    'SentioGate ROI & Savings (rtk-style gain)',
+    `  Requests:         ${fmtNum(data.total_requests)}`,
+    `  Total spend:      ${fmtUsd(data.total_cost_usd)}`,
+    `  Baseline spend:   ${fmtUsd(data.baseline_cost_usd)}`,
+    `  Saved:            ${fmtUsd(data.saved_usd)} (${Number(data.savings_pct || 0).toFixed(2)}%)`,
+    `  Weighted savings: ${fmtUsd(data.weighted_savings_usd)}`,
+    `  429s rescued:     ${fmtNum(data.rate_limits_rescued)}`,
+    `  Escalations:      ${fmtNum(data.escalations_triggered)}`,
+  ];
+  const comp = data.context_composition;
+  if (comp) {
+    const sum = (comp.tool_result_tokens || 0) + (comp.tool_use_input_tokens || 0) + (comp.duplicate_tokens || 0) + (comp.image_tokens || 0);
+    if (sum > 0) {
+      const bar = (val) => {
+        const pct = Math.round((val / sum) * 100);
+        const fill = Math.max(0, Math.min(20, Math.round(pct / 5)));
+        return `${'#'.repeat(fill)}${'.'.repeat(20 - fill)} ${String(pct).padStart(3)}% (${fmtNum(val)} tok)`;
+      };
+      lines.push(
+        '',
+        'Context Composition (tracked buckets):',
+        `  tool_result:    ${bar(comp.tool_result_tokens || 0)}`,
+        `  tool_use_input: ${bar(comp.tool_use_input_tokens || 0)}`,
+        `  duplicates:     ${bar(comp.duplicate_tokens || 0)}`,
+        `  images:         ${bar(comp.image_tokens || 0)}`
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
 export function helpText() {
   return [
     'SentioGate CLI — Zero-markup BYOK LLM router & coding-agent launcher',
     '',
     'Usage:',
     '  sentiogate run <tool> [--model auto-code] [--base-url URL] [--api-key-env VAR] [--dry-run] [-- <args...>]',
-    '  sentiogate configure <tool> [--model auto-code] [--base-url URL] [--api-key KEY] [--dry-run]',
+    '  sentiogate configure|init <tool> [--model auto-code] [--base-url URL] [--api-key KEY] [--dry-run]',
+    '  sentiogate gain [--json] [--base-url URL] [--api-key KEY]',
     '  sentiogate doctor [--base-url URL]',
     '',
     `Run tools:       ${Object.entries(TOOLS).filter(([, t]) => t.cmd).map(([id]) => id).join(', ')}`,
@@ -310,7 +358,7 @@ export async function runCli(argv, deps = {}) {
     });
   }
 
-  if (command === 'configure') {
+  if (command === 'configure' || command === 'init') {
     const toolId = positionals[0];
     if (!toolId) {
       stderr('Error: missing <tool>. Run "sentiogate --help" for usage.');
@@ -337,6 +385,35 @@ export async function runCli(argv, deps = {}) {
     fsImpl.writeFileSync(plan.filePath, plan.content, { encoding: 'utf8', mode: 0o600 });
     stdout(`Configured ${tool.name} at ${plan.filePath} (model: ${flags.model})`);
     return 0;
+  }
+
+  if (command === 'gain') {
+    const apiKey = flags.apiKey || env[flags.apiKeyEnv] || '';
+    if (!apiKey) {
+      stderr(`Error: ${flags.apiKeyEnv} is not set. Export it or pass --api-key.`);
+      return 1;
+    }
+    if (!fetchImpl) {
+      stderr('Error: fetch is unavailable in this environment.');
+      return 1;
+    }
+    const url = `${normalizeBaseUrl(flags.baseUrl)}/analytics/roi`;
+    try {
+      const res = await fetchImpl(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (!res.ok) {
+        stderr(`Error: ${url} returned HTTP ${res.status}`);
+        return 1;
+      }
+      const data = await res.json();
+      stdout(flags.json ? JSON.stringify(data, null, 2) : formatGainReport(data));
+      return 0;
+    } catch (e) {
+      stderr(`Error: failed to fetch ${url}: ${e?.message || 'unknown error'}`);
+      return 1;
+    }
   }
 
   if (command === 'doctor') {
