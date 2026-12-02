@@ -2,6 +2,13 @@
 
 > Renamed from `@hushamdev/ai-auto-router-sdk`.
 
+## 1.5.0 (2026-12-02)
+
+Added (backwards compatible):
+- `sentiogate gain` CLI command to display the `/v1/analytics/roi` FinOps savings dashboard (supports `--json`).
+- `sentiogate init` alias for `sentiogate configure`.
+- `kilocode` and `windsurf` configuration targets in `sentiogate configure`.
+
 ## 1.4.0 (2026-11-29)
 
 Added (backwards compatible):
