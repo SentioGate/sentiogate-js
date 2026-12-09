@@ -66,6 +66,7 @@ export interface ChatParams {
   cache?: boolean;
   cacheBypass?: boolean;
   allowQueue?: boolean;
+  selfHeal?: boolean | 'escalate' | { enabled?: boolean; escalate?: boolean; [key: string]: any };
   extraBody?: Record<string, any>;
 }
 

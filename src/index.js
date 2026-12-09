@@ -4,7 +4,7 @@
  * Direct, lightweight client that brings your own keys to the SentioGate gateway.
  */
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 /** Sent from Node / server runtimes only (browsers control their own User-Agent). */
 export const USER_AGENT = `sentiogate-js/${VERSION} (+https://sentiogate.app)`;
 /** 429 codes worth retrying after Retry-After; quota codes (community_pool_exhausted, monthly_request_limit) are not. */
@@ -129,7 +129,7 @@ export class AutoRouter {
   }
 
   _chatRequest({ messages, model, providerKeys, userId, difficulty, mode, constraints, plugins, routerMetadata, tier,
-    hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, extraBody, stream }) {
+    hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody, stream }) {
     const payload = {
       model,
       messages,
@@ -160,6 +160,15 @@ export class AutoRouter {
     if (routerMetadata) extraHeaders['X-SentioGate-Metadata'] = 'enabled';
     if (cacheBypass) extraHeaders['X-SentioGate-Cache'] = 'bypass';
     if (allowQueue || extraBody?.allowQueue || extraBody?.allow_queue) extraHeaders['X-SentioGate-Allow-Queue'] = 'true';
+    if (selfHeal !== undefined) {
+      if (selfHeal === true) extraHeaders['X-SentioGate-Self-Heal'] = 'on';
+      else if (selfHeal === 'escalate') extraHeaders['X-SentioGate-Self-Heal'] = 'escalate';
+      else if (selfHeal === false) extraHeaders['X-SentioGate-Self-Heal'] = 'off';
+      else if (typeof selfHeal === 'object' && selfHeal !== null) {
+        payload.self_heal = selfHeal;
+        if (selfHeal.enabled !== false) extraHeaders['X-SentioGate-Self-Heal'] = selfHeal.escalate ? 'escalate' : 'on';
+      }
+    }
     if (stream) extraHeaders['Accept'] = 'text/event-stream';
     return { body: JSON.stringify(payload), headers: this._headers(extraHeaders) };
   }
@@ -204,11 +213,12 @@ export class AutoRouter {
     maxLatencyMs,
     strictCost,
     toolSearch,
+    selfHeal,
     extraBody = {},
   }) {
     const url = `${this.baseUrl}/v1/chat/completions`;
     const { body, headers } = this._chatRequest({ messages, model, providerKeys, userId, difficulty, mode, constraints,
-      plugins, routerMetadata, tier, hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, extraBody, stream: false });
+      plugins, routerMetadata, tier, hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody, stream: false });
 
     for (let attempt = 0; ; attempt++) {
       const controller = new AbortController();
@@ -241,11 +251,11 @@ export class AutoRouter {
   async *streamChat({
     messages, model = 'auto', providerKeys = {}, userId = 'default_user', difficulty, mode, constraints, plugins,
     routerMetadata = false, tier = 'free', hedgingMode, hedgeDelayMs, cache = false, cacheBypass = false,
-    allowQueue = false, maxCostUsd, maxLatencyMs, strictCost, toolSearch, extraBody = {},
+    allowQueue = false, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody = {},
   }) {
     const url = `${this.baseUrl}/v1/chat/completions`;
     const { body, headers } = this._chatRequest({ messages, model, providerKeys, userId, difficulty, mode, constraints,
-      plugins, routerMetadata, tier, hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, extraBody, stream: true });
+      plugins, routerMetadata, tier, hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody, stream: true });
     let res;
     for (let attempt = 0; ; attempt++) {
       const controller = new AbortController();

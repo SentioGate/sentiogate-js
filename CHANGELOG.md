@@ -2,6 +2,11 @@
 
 > Renamed from `@hushamdev/ai-auto-router-sdk`.
 
+## 1.6.0 (2026-12-09)
+
+Added (backwards compatible):
+- `selfHeal` option on `chat()` and `streamChat()` (`true`, `'escalate'`, `false`, or config object) setting the `X-SentioGate-Self-Heal` header and `self_heal` payload field.
+
 ## 1.5.0 (2026-12-02)
 
 Added (backwards compatible):

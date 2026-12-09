@@ -131,3 +131,22 @@ test('clearCache flushes only the caller\'s cache (no user_id parameter)', async
     globalThis.fetch = originalFetch;
   }
 });
+
+test('selfHeal option sets X-SentioGate-Self-Heal header and self_heal payload field', () => {
+  const router = new AutoRouter({ baseUrl: 'https://api.test.com' });
+  const msg = [{ role: 'user', content: 'hi' }];
+
+  const reqOn = router._chatRequest({ messages: msg, selfHeal: true });
+  assert.equal(reqOn.headers['X-SentioGate-Self-Heal'], 'on');
+  assert.equal(JSON.parse(reqOn.body).self_heal, undefined);
+
+  const reqEsc = router._chatRequest({ messages: msg, selfHeal: 'escalate' });
+  assert.equal(reqEsc.headers['X-SentioGate-Self-Heal'], 'escalate');
+
+  const reqOff = router._chatRequest({ messages: msg, selfHeal: false });
+  assert.equal(reqOff.headers['X-SentioGate-Self-Heal'], 'off');
+
+  const reqObj = router._chatRequest({ messages: msg, selfHeal: { enabled: true, escalate: true, maxRetries: 2 } });
+  assert.equal(reqObj.headers['X-SentioGate-Self-Heal'], 'escalate');
+  assert.deepEqual(JSON.parse(reqObj.body).self_heal, { enabled: true, escalate: true, maxRetries: 2 });
+});
