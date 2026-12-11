@@ -2,6 +2,12 @@
 
 > Renamed from `@hushamdev/ai-auto-router-sdk`.
 
+## 1.6.1 (2026-12-11)
+
+Fixed:
+- Omit `cache` from chat/stream request payloads when the caller does not specify it (preserving server-side prompt/semantic caching defaults).
+- Write `model_provider = "sentiogate"` at the top level of `~/.codex/config.toml` before section headers in `sentiogate configure codex`.
+
 ## 1.6.0 (2026-12-09)
 
 Added (backwards compatible):
