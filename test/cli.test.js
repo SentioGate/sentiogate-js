@@ -77,3 +77,13 @@ test('runCli doctor checks key and health endpoint', async () => {
   assert.equal(code, 0);
   assert.match(out.join('\n'), /OK \(HTTP 200\)/);
 });
+
+test('M34: the Codex config selects the SentioGate provider at top level, before any section', () => {
+  const plan = buildConfigurePlan('codex', { baseUrl: 'https://api.sentiogate.dev', apiKey: 'k', homeDir: '/tmp/none' }, 'model = "gpt-5"\n\n[profile.x]\nname = "x"\n');
+  const head = plan.content.slice(0, plan.content.indexOf('['));
+  assert.match(head, /^model_provider = "sentiogate"$/m, 'the top-level key is in the top-level region');
+  assert.match(plan.content, /\[model_providers\.sentiogate\]/, 'the provider section is still defined');
+  const fresh = buildConfigurePlan('codex', { baseUrl: 'https://api.sentiogate.dev', apiKey: 'k', homeDir: '/tmp/none' }, '');
+  assert.match(fresh.content, /^model_provider = "sentiogate"/);
+});
+

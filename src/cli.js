@@ -154,6 +154,20 @@ export function buildRunSpec(toolId, { baseUrl = DEFAULT_BASE_URL, apiKey = '', 
   return { cmd: tool.cmd, args, env, name: tool.name };
 }
 
+// M34: a top-level TOML key must sit before the first [section] header, or TOML reads it as part of that section.
+function setTopLevelToml(content, key, value) {
+  const line = `${key} = "${value}"`;
+  if (!String(content || '').trim()) return `${line}\n`;
+  const lines = String(content).split('\n');
+  const firstSection = lines.findIndex((l) => l.trim().startsWith('['));
+  const end = firstSection === -1 ? lines.length : firstSection;
+  const re = new RegExp(`^\\s*${key}\\s*=`);
+  const idx = lines.slice(0, end).findIndex((l) => re.test(l));
+  if (idx >= 0) lines[idx] = line;
+  else lines.splice(end, 0, line);
+  return lines.join('\n');
+}
+
 function upsertTomlSection(existing, sectionName, lines) {
   const header = `[${sectionName}]`;
   const block = `${header}\n${lines.join('\n')}\n`;
@@ -191,12 +205,13 @@ export function buildConfigurePlan(toolId, { baseUrl = DEFAULT_BASE_URL, apiKey 
   }
 
   if (toolId === 'codex') {
-    const content = upsertTomlSection(existingContent, 'model_providers.sentiogate', [
+    // M34: select the provider, not only define it. Without model_provider, Codex keeps using its default provider.
+    const content = setTopLevelToml(upsertTomlSection(existingContent, 'model_providers.sentiogate', [
       'name = "SentioGate"',
       `base_url = "${normUrl}"`,
       'env_key = "SENTIOGATE_API_KEY"',
       'wire_api = "responses"',
-    ]);
+    ]), 'model_provider', 'sentiogate');
     return { mode: 'write', filePath: expandHome(tool.configPath, homeDir), content };
   }
 

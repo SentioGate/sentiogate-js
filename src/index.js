@@ -136,7 +136,8 @@ export class AutoRouter {
       user_id: userId,
       provider_keys: providerKeys,
       tier,
-      cache,
+      // M33: sent only when the caller sets it. The server treats an explicit false as an opt-out of caching.
+      ...(cache !== undefined ? { cache } : {}),
       ...(stream ? { stream: true } : {}),
       ...(maxCostUsd !== undefined ? { max_cost_usd: maxCostUsd } : {}),
       ...(maxLatencyMs !== undefined ? { max_latency_ms: maxLatencyMs } : {}),
@@ -206,7 +207,7 @@ export class AutoRouter {
     tier = 'free',
     hedgingMode,
     hedgeDelayMs,
-    cache = false,
+    cache,
     cacheBypass = false,
     allowQueue = false,
     maxCostUsd,
@@ -250,7 +251,7 @@ export class AutoRouter {
    */
   async *streamChat({
     messages, model = 'auto', providerKeys = {}, userId = 'default_user', difficulty, mode, constraints, plugins,
-    routerMetadata = false, tier = 'free', hedgingMode, hedgeDelayMs, cache = false, cacheBypass = false,
+    routerMetadata = false, tier = 'free', hedgingMode, hedgeDelayMs, cache, cacheBypass = false,
     allowQueue = false, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody = {},
   }) {
     const url = `${this.baseUrl}/v1/chat/completions`;

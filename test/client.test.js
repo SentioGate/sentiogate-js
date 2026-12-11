@@ -150,3 +150,22 @@ test('selfHeal option sets X-SentioGate-Self-Heal header and self_heal payload f
   assert.equal(reqObj.headers['X-SentioGate-Self-Heal'], 'escalate');
   assert.deepEqual(JSON.parse(reqObj.body).self_heal, { enabled: true, escalate: true, maxRetries: 2 });
 });
+
+test('M33: the JS SDK sends no cache field unless the caller sets one', async () => {
+  const bodies = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const router = new AutoRouter({ apiKey: 'sg_live_test' });
+    await router.chat({ messages: [{ role: 'user', content: 'hi' }] });
+    await router.chat({ messages: [{ role: 'user', content: 'hi' }], cache: true });
+  } finally {
+    globalThis.fetch = orig;
+  }
+  assert.equal('cache' in bodies[0], false, 'no default cache:false on the wire');
+  assert.equal(bodies[1].cache, true);
+});
+
