@@ -16,7 +16,7 @@ test('AutoRouter trims trailing slash and respects custom options', () => {
     apiKey: 'secret-token',
     timeout: 5000,
   });
-  assert.equal(router.baseUrl, 'https://api.custom.com/v1');
+  assert.equal(router.baseUrl, 'https://api.custom.com', 'a trailing /v1 is removed (S-L6)');
   assert.equal(router.apiKey, 'secret-token');
   assert.equal(router.timeout, 5000);
 
@@ -169,3 +169,24 @@ test('M33: the JS SDK sends no cache field unless the caller sets one', async ()
   assert.equal(bodies[1].cache, true);
 });
 
+test('S-L6: one trailing /v1 is removed from baseUrl, so the request path has a single /v1', async () => {
+  const urls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    return new Response(JSON.stringify({ choices: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await new AutoRouter({ baseUrl: 'https://api.test.com/v1' }).chat({ messages: [{ role: 'user', content: 'hi' }] });
+    await new AutoRouter({ baseUrl: 'https://api.test.com/v1/' }).chat({ messages: [{ role: 'user', content: 'hi' }] });
+    await new AutoRouter({ baseUrl: 'https://api.test.com/v1/v1' }).chat({ messages: [{ role: 'user', content: 'hi' }] });
+  } finally {
+    globalThis.fetch = orig;
+  }
+  assert.deepEqual(urls, [
+    'https://api.test.com/v1/chat/completions',
+    'https://api.test.com/v1/chat/completions',
+    'https://api.test.com/v1/v1/chat/completions',
+  ]);
+  assert.equal(new AutoRouter({ baseUrl: 'https://api.test.com/v1' }).baseUrl, 'https://api.test.com');
+});

@@ -5,14 +5,18 @@
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool' | string;
-  content: string;
+  /** Text, multimodal parts, or null (an assistant message that only carries tool_calls). */
+  content: string | null | Array<Record<string, any>>;
   name?: string;
+  tool_calls?: Array<Record<string, any>>;
+  tool_call_id?: string;
 }
 
 export interface AutoRouterOptions {
+  /** Host only, e.g. 'https://api.sentiogate.dev'. A trailing /v1 is removed. */
   baseUrl?: string;
   apiKey?: string | null;
-  /** Milliseconds; default 130000, generous enough for long-running requests. */
+  /** Milliseconds; default 130000. Covers the whole request; for streams, each read has this idle limit. */
   timeout?: number;
   /** Opt-in (default 0): retry transient 429s after the server's Retry-After. */
   maxRetries?: number;
@@ -68,13 +72,16 @@ export interface ChatParams {
   allowQueue?: boolean;
   selfHeal?: boolean | 'escalate' | { enabled?: boolean; escalate?: boolean; [key: string]: any };
   extraBody?: Record<string, any>;
+  /** Aborts the request. The call then rejects with RouterClientError. */
+  signal?: AbortSignal;
 }
 
 export interface ChatChoice {
   index: number;
   message: {
     role: string;
-    content: string;
+    content: string | null;
+    tool_calls?: Array<Record<string, any>>;
   };
   finish_reason?: string;
 }
@@ -166,16 +173,19 @@ export declare class AutoRouter {
   constructor(options?: AutoRouterOptions);
 
   chat(params: ChatParams): Promise<ChatResponse>;
-  /** SSE chunks; errors arrive before the first chunk as RouterClientError (code, retryAfter). */
+  /**
+   * SSE chunks. Errors before the first chunk (HTTP status) and errors sent inside the stream
+   * ({"error": ...}) both throw RouterClientError (code, type, retryAfter).
+   */
   streamChat(params: ChatParams): AsyncGenerator<Record<string, any>, void, unknown>;
   enqueueBatch(params: { messages?: ChatMessage[]; itemText?: string; model?: string; extra?: Record<string, any> }): Promise<{ job_id: string; status: string; poll_url: string; [key: string]: any }>;
   pollBatch(jobId: string): Promise<{ job_id: string; status: string; response?: any; error?: string; [key: string]: any }>;
-  /** Compatibility only: answers `{ accepted: false }`; nothing is stored or used for routing. */
+  /** Records the outcome of a previous request (`accepted: true, recorded: true`). A duplicate is a 409 RouterClientError. */
   reportOutcome(params: OutcomeParams): Promise<Record<string, any>>;
   listModels(): Promise<Array<Record<string, any>>>;
   getBenchmarks(): Promise<Array<Record<string, any>>>;
   getSessionHandoff(sessionId: string): Promise<Record<string, any>>;
-  /** Compatibility only: answers `{ accepted: false, compacted: false }`; nothing is compacted or stored. */
+  /** Compacts the session and stores an encrypted handoff; read it back with getSessionHandoff(). */
   compactSession(params: { sessionId: string; messages: ChatMessage[]; userId?: string }): Promise<Record<string, any>>;
   listCustomProviders(userId?: string): Promise<Array<Record<string, any>>>;
   registerCustomProvider(params: CustomProviderParams): Promise<Record<string, any>>;

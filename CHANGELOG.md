@@ -2,6 +2,30 @@
 
 > Renamed from `@hushamdev/ai-auto-router-sdk`.
 
+## 1.7.0 (2026-12-13)
+
+Fixed:
+- Errors sent inside a stream (`data: {"error": ...}`, for example `stream_watchdog`) now throw `RouterClientError` from `streamChat()` (status 502 unless the error gives one), instead of looking like a normal end of the stream.
+- Non-2xx responses from `listModels`, `getBenchmarks`, `getSessionHandoff`, `compactSession`, custom-provider, cache, capacity, license and `reportOutcome` calls now carry `statusCode`, `code`, `type` and `retryAfter` (previously only a message).
+- A 2xx body that is not JSON raises `RouterClientError` instead of a raw `SyntaxError`.
+- `streamChat()` has an idle timeout per read: no bytes for `timeout` ms raises `RouterClientError` (the total stream length is not limited).
+- `chat()` and `streamChat()` accept a `signal` option. A timeout is reported as "timed out after N ms" (it was "This operation was aborted").
+- `baseUrl` drops one trailing `/v1`, so `https://api.sentiogate.dev/v1` no longer calls `/v1/v1/...`.
+- CLI `configure claude|opencode|aider` stops with an error when no API key is set (it used to write the literal `${SENTIOGATE_API_KEY}`). Nothing is written in that case.
+- CLI `configure` stops with an error, and leaves the file untouched, when an existing Claude Code or OpenCode config is not valid JSON (it used to replace the whole file).
+- CLI `configure` saves the previous file as `<file>.bak` (mode 0600) before replacing it.
+- CLI `configure codex` writes the top-level `model` when `--model` is given (and a default when there is none); an existing model is kept only when `--model` is not given. `run codex` passes `-m <model>` when `--model` is given or `config.toml` has no top-level `model`, and sets the `--api-key-env` variable.
+- CLI writes config files with mode 0600 also when the file already existed.
+- CLI `--dry-run` shows a redacted key, and the Goose and Gemini snippets reference `$SENTIOGATE_API_KEY` instead of printing the key.
+- CLI `run` exits with 128 + signal number when the agent is killed by a signal (it used to exit 0).
+- CLI host-only base URLs (no path) get `/v1` added, as the SDK default does.
+- CLI `doctor` makes an authenticated call (`/auth/me`) with `--api-key` or the env var, and fails for a rejected key.
+- CLI `configure codex` updates the four `[model_providers.sentiogate]` keys in place (other keys are kept) and matches the section header only at the start of a line.
+- `require('@sentiogate/sdk')` (CommonJS) is supported on Node 20.19+ and 22.12+ only; `package.json` now declares `engines.node ^20.19.0 || >=22.12.0`. The CI matrix no longer tests Node 18.
+- TypeScript: `content` may be `null` or multimodal parts, messages may carry `tool_calls`; CommonJS TypeScript users get `index.d.cts`.
+- Doc comments for `reportOutcome` and `compactSession` describe what the gateway now does.
+- Publishing runs only for `v*` tags, with `npm publish --provenance`.
+
 ## 1.6.1 (2026-12-11)
 
 Fixed:

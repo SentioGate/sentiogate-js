@@ -15,6 +15,8 @@ Lightweight, zero-dependency client SDK for [SentioGate](https://sentiogate.app)
 
 ## ⚡ Installation
 
+Requires Node.js 20.19+ (20.x) or 22.12+ (the package's `engines` field; the CommonJS entry needs `require(esm)`).
+
 ```bash
 # npm
 npm install @sentiogate/sdk
@@ -37,7 +39,7 @@ bun add @sentiogate/sdk
 import { AutoRouter } from "@sentiogate/sdk";
 
 const router = new AutoRouter({
-  baseUrl: "https://api.sentiogate.dev", // host only; the SDK adds /v1/...
+  baseUrl: "https://api.sentiogate.dev", // host only; the SDK adds /v1/... (a trailing /v1 is also accepted)
   apiKey: process.env.SENTIOGATE_API_KEY,
 });
 
@@ -76,7 +78,7 @@ for await (const chunk of router.streamChat({
 * **Fallback**: SentioGate automatically falls back to another model if one fails.
 * **Structured errors and opt-in retries**: `RouterClientError` exposes `code`, `retryAfter` and `retryable`; set `maxRetries` to retry transient 429s after the server's Retry-After.
 * **OpenAI-compatible**: pass extra OpenAI-style parameters through `extraBody`.
-* **Multi-Environment Support**: Node.js 18+, Bun, Deno, edge runtimes and modern browsers.
+* **Multi-Environment Support**: Node.js 20.19+ (20.x) or 22.12+, Bun, Deno, edge runtimes and modern browsers.
 
 ---
 

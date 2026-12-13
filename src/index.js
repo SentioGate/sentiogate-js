@@ -4,7 +4,7 @@
  * Direct, lightweight client that brings your own keys to the SentioGate gateway.
  */
 
-export const VERSION = '1.6.1';
+export const VERSION = '1.7.0';
 /** Sent from Node / server runtimes only (browsers control their own User-Agent). */
 export const USER_AGENT = `sentiogate-js/${VERSION} (+https://sentiogate.app)`;
 /** 429 codes worth retrying after Retry-After; quota codes (community_pool_exhausted, monthly_request_limit) are not. */
@@ -43,18 +43,62 @@ export class RouterClientError extends Error {
   }
 }
 
-async function errorFrom(res, prefix) {
+/** Response -> body already read under the headers timeout (see _fetchHeaders). */
+const bodyTexts = new WeakMap();
+const readText = async (res) => (bodyTexts.has(res) ? bodyTexts.get(res) : res.text());
+
+/** Builds a RouterClientError from a non-2xx response (status, code, type and Retry-After are kept). */
+async function errorFrom(res, label) {
   let body;
-  const text = await res.text().catch(() => '');
+  const text = await readText(res).catch(() => '');
   try { body = JSON.parse(text); } catch { body = text; }
   const err = body && typeof body === 'object' && body.error && typeof body.error === 'object' ? body.error : {};
   const serverMsg = typeof err.message === 'string' ? err.message : (body && typeof body.detail === 'string' ? body.detail : null);
+  const statusText = res.statusText ? ` ${res.statusText}` : '';
   return new RouterClientError(
-    `${prefix} ${res.status}: ${res.statusText}${serverMsg ? ` - ${serverMsg}` : ''}`,
+    `${label} failed: HTTP ${res.status}${statusText}${serverMsg ? ` - ${serverMsg}` : ''}`,
     res.status,
     body,
     { code: err.code ?? null, type: err.type ?? null, retryAfter: parseRetryAfter(res.headers.get('retry-after')) },
   );
+}
+
+/** Response -> maps a body-read failure to RouterClientError (caller abort, timeout, network). Set by _fetch. */
+const bodyErrors = new WeakMap();
+
+const isEventStream = (res) =>
+  res.ok && res.status !== 202 && (res.headers.get('content-type') || '').includes('text/event-stream') && !!res.body;
+
+/** Reads a 2xx body as JSON. A body that is not JSON raises RouterClientError, not a raw SyntaxError. */
+async function readJson(res, label) {
+  let text;
+  try {
+    text = await readText(res);
+  } catch (e) {
+    throw bodyErrors.get(res)?.(e) ?? e;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new RouterClientError(`${label} failed: the response body is not JSON (HTTP ${res.status})`, res.status, text);
+  }
+}
+
+/** One SSE `data:` payload -> object. Returns undefined for keep-alives or partial JSON. Throws on an in-stream error. */
+function parseStreamData(data) {
+  let obj;
+  try { obj = JSON.parse(data); } catch { return undefined; }
+  if (obj && typeof obj === 'object' && !Array.isArray(obj) && obj.error && typeof obj.error === 'object' && !('choices' in obj)) {
+    // The gateway reports failures after the first byte as {"error": {...}} followed by [DONE] (e.g. stream_watchdog).
+    const err = obj.error;
+    const status = [err.status, err.statusCode].find((v) => Number.isInteger(v)) ?? 502;
+    const message = typeof err.message === 'string' && err.message ? err.message : 'stream error';
+    throw new RouterClientError(`Router stream error: ${message}`, status, obj, {
+      code: err.code ?? null,
+      type: err.type ?? null,
+    });
+  }
+  return obj;
 }
 
 /** Hosted SentioGate API. The client appends /v1/... itself, so this is host-only. */
@@ -62,7 +106,10 @@ export const DEFAULT_BASE_URL = 'https://api.sentiogate.dev';
 /** Default request timeout (130 s), generous enough for long-running requests. */
 export const DEFAULT_TIMEOUT_MS = 130000;
 
-/** Validates and normalizes client baseUrl to ensure safe protocol scheme. */
+/**
+ * Validates and normalizes client baseUrl to ensure safe protocol scheme.
+ * One trailing /v1 is removed, because the client adds /v1/... itself.
+ */
 export function validateBaseUrl(url) {
   const target = String(url || DEFAULT_BASE_URL).trim();
   let parsed;
@@ -74,13 +121,13 @@ export function validateBaseUrl(url) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new TypeError(`Invalid baseUrl protocol "${parsed.protocol}". Only "http:" and "https:" are allowed.`);
   }
-  return target.replace(/\/$/, '');
+  return target.replace(/\/+$/, '').replace(/\/v1$/i, '');
 }
 
 export class AutoRouter {
   /**
    * @param {Object} options
-   * @param {string} [options.baseUrl='https://api.sentiogate.dev'] Host only; use e.g. 'http://localhost:8000' for a self-hosted router.
+   * @param {string} [options.baseUrl='https://api.sentiogate.dev'] Host only (a trailing /v1 is removed); use e.g. 'http://localhost:8000' for a self-hosted router.
    * @param {string} [options.apiKey]
    * @param {number} [options.timeout=130000] Milliseconds. Leaves room for long-running requests.
    * @param {number} [options.maxRetries=0] Opt-in: retry transient 429s after the server's Retry-After.
@@ -94,7 +141,12 @@ export class AutoRouter {
     this.maxRetries = Math.max(0, Math.floor(Number(options.maxRetries) || 0));
     this.maxRetryWaitMs = options.maxRetryWaitMs ?? 60000;
     this.userAgent = options.userAgent || USER_AGENT;
-    this._sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    this._sleep = (ms, signal) => new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+      const timer = setTimeout(done, ms);
+      signal?.addEventListener('abort', done, { once: true });
+      if (signal?.aborted) done();
+    });
   }
 
   _headers(custom = {}) {
@@ -110,21 +162,76 @@ export class AutoRouter {
     return headers;
   }
 
-  /** fetch with this.timeout honored; network/timeout failures become RouterClientError. */
+  /** Maps a fetch failure to RouterClientError: caller abort, our timeout, or another network error. */
+  _transportError(e, callerSignal) {
+    if (e instanceof RouterClientError) return e;
+    if (callerSignal?.aborted) return new RouterClientError('Router request failed: aborted by the caller');
+    if (e?.name === 'TimeoutError') return new RouterClientError(`Router request failed: timed out after ${this.timeout}ms`);
+    return new RouterClientError(`Router request failed: ${e?.message || String(e)}`);
+  }
+
+  /** fetch with this.timeout covering the whole request (headers and body); an optional caller signal can also abort it. */
   async _fetch(url, init = {}) {
+    const { signal: callerSignal, ...rest } = init;
+    const timeout = AbortSignal.timeout(this.timeout);
     try {
-      return await fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(this.timeout) });
+      const res = await fetch(url, { ...rest, signal: callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout });
+      bodyErrors.set(res, (e) => this._transportError(e, callerSignal));
+      return res;
     } catch (e) {
-      throw new RouterClientError(`Request failed: ${e.name === 'TimeoutError' ? `timed out after ${this.timeout}ms` : e.message}`);
+      throw this._transportError(e, callerSignal);
+    }
+  }
+
+  /**
+   * Headers phase of a stream request. For an SSE body the timeout stops once the headers arrive, so a long stream
+   * is not cut off; each read has its own idle timeout. Any other body is read here, within the timeout.
+   */
+  async _fetchHeaders(url, init, callerSignal) {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new DOMException(`timed out after ${this.timeout}ms`, 'TimeoutError')),
+      this.timeout,
+    );
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,
+      });
+      if (!isEventStream(res)) bodyTexts.set(res, await res.text());
+      return res;
+    } catch (e) {
+      throw this._transportError(e, callerSignal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** One stream read; fails with RouterClientError when no bytes arrive for this.timeout ms. */
+  async _readWithIdleTimeout(reader, callerSignal) {
+    let timer;
+    const idle = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new RouterClientError(`Router stream failed: no data for ${this.timeout}ms`)),
+        this.timeout,
+      );
+    });
+    try {
+      return await Promise.race([reader.read(), idle]);
+    } catch (e) {
+      throw this._transportError(e, callerSignal);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   /** Wait the server's Retry-After before another attempt, or return false (never a hot loop: >= 1 s). */
-  async _shouldRetry(err, attempt) {
+  async _shouldRetry(err, attempt, signal) {
     if (!(err instanceof RouterClientError) || !err.retryable || attempt >= this.maxRetries) return false;
     const waitMs = Math.max(1000, err.retryAfter * 1000);
     if (err.retryAfter * 1000 > this.maxRetryWaitMs) return false;
-    await this._sleep(waitMs);
+    await this._sleep(waitMs, signal);
+    if (signal?.aborted) throw this._transportError(null, signal);
     return true;
   }
 
@@ -136,7 +243,7 @@ export class AutoRouter {
       user_id: userId,
       provider_keys: providerKeys,
       tier,
-      // M33: sent only when the caller sets it. The server treats an explicit false as an opt-out of caching.
+      // Sent only when the caller sets it. The server treats an explicit false as an opt-out of caching.
       ...(cache !== undefined ? { cache } : {}),
       ...(stream ? { stream: true } : {}),
       ...(maxCostUsd !== undefined ? { max_cost_usd: maxCostUsd } : {}),
@@ -192,6 +299,7 @@ export class AutoRouter {
    * @param {number} [params.hedgeDelayMs] Deprecated: ignored by the gateway.
    * @param {boolean} [params.allowQueue]
    * @param {Object} [params.extraBody]
+   * @param {AbortSignal} [params.signal] Aborts the request (rejects with RouterClientError).
    * @returns {Promise<Object>}
    */
   async chat({
@@ -216,27 +324,17 @@ export class AutoRouter {
     toolSearch,
     selfHeal,
     extraBody = {},
+    signal,
   }) {
     const url = `${this.baseUrl}/v1/chat/completions`;
     const { body, headers } = this._chatRequest({ messages, model, providerKeys, userId, difficulty, mode, constraints,
       plugins, routerMetadata, tier, hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody, stream: false });
 
     for (let attempt = 0; ; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeout);
-      let err;
-      try {
-        const res = await fetch(url, { method: 'POST', headers, body, signal: controller.signal });
-        if (res.status === 202) return await res.json();
-        if (res.ok) return await res.json();
-        err = await errorFrom(res, 'Router HTTP');
-      } catch (e) {
-        if (e instanceof RouterClientError) throw e;
-        throw new RouterClientError(`Router chat failed: ${e.message}`);
-      } finally {
-        clearTimeout(timer);
-      }
-      if (!(await this._shouldRetry(err, attempt))) throw err;
+      const res = await this._fetch(url, { method: 'POST', headers, body, signal });
+      if (res.ok) return await readJson(res, 'Router chat');
+      const err = await errorFrom(res, 'Router chat');
+      if (!(await this._shouldRetry(err, attempt, signal))) throw err;
     }
   }
 
@@ -244,7 +342,9 @@ export class AutoRouter {
    * Stream chat completion chunks (SSE). Errors (429 upstream_rate_limited with Retry-After, 403
    * community_pool_disabled_with_byok, ...) arrive as an HTTP status before the first chunk and throw
    * RouterClientError with code / retryAfter; maxRetries applies only before any chunk is yielded.
-   * The timeout covers the time to the response headers.
+   * An error that the gateway sends inside the stream ({"error": ...}, e.g. stream_watchdog) also throws
+   * RouterClientError, after the chunks before it. The timeout covers the time to the response headers;
+   * after that, no bytes for `timeout` ms also throws.
    *
    * @param {Object} params Same as chat().
    * @returns {AsyncGenerator<Object>}
@@ -252,28 +352,20 @@ export class AutoRouter {
   async *streamChat({
     messages, model = 'auto', providerKeys = {}, userId = 'default_user', difficulty, mode, constraints, plugins,
     routerMetadata = false, tier = 'free', hedgingMode, hedgeDelayMs, cache, cacheBypass = false,
-    allowQueue = false, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody = {},
+    allowQueue = false, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody = {}, signal,
   }) {
     const url = `${this.baseUrl}/v1/chat/completions`;
     const { body, headers } = this._chatRequest({ messages, model, providerKeys, userId, difficulty, mode, constraints,
       plugins, routerMetadata, tier, hedgingMode, hedgeDelayMs, cache, cacheBypass, allowQueue, maxCostUsd, maxLatencyMs, strictCost, toolSearch, selfHeal, extraBody, stream: true });
     let res;
     for (let attempt = 0; ; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeout);
-      try {
-        res = await fetch(url, { method: 'POST', headers, body, signal: controller.signal });
-      } catch (e) {
-        throw new RouterClientError(`Router stream failed: ${e.message}`);
-      } finally {
-        clearTimeout(timer);
-      }
+      res = await this._fetchHeaders(url, { method: 'POST', headers, body }, signal);
       if (res.ok) break;
-      const err = await errorFrom(res, 'Router stream HTTP');
-      if (!(await this._shouldRetry(err, attempt))) throw err;
+      const err = await errorFrom(res, 'Router stream');
+      if (!(await this._shouldRetry(err, attempt, signal))) throw err;
     }
-    if (res.status === 202 || !(res.headers.get('content-type') || '').includes('text/event-stream') || !res.body) {
-      yield await res.json(); // queued (202) or a non-stream answer (e.g. a cache hit)
+    if (!isEventStream(res)) {
+      yield await readJson(res, 'Router stream'); // queued (202) or a non-stream answer (e.g. a cache hit)
       return;
     }
     const reader = res.body.getReader();
@@ -281,7 +373,7 @@ export class AutoRouter {
     let buf = '';
     try {
       for (;;) {
-        const { value, done } = await reader.read();
+        const { value, done } = await this._readWithIdleTimeout(reader, signal);
         if (done) break;
         buf += decoder.decode(value, { stream: true });
         let nl;
@@ -291,14 +383,16 @@ export class AutoRouter {
           if (!line.startsWith('data:')) continue;
           const data = line.slice(5).trim();
           if (data === '[DONE]') return;
-          try { yield JSON.parse(data); } catch { /* keep-alive / partial */ }
+          const event = parseStreamData(data);
+          if (event !== undefined) yield event;
         }
       }
       const tail = buf.trim();
       if (tail.startsWith('data:')) {
         const data = tail.slice(5).trim();
         if (data && data !== '[DONE]') {
-          try { yield JSON.parse(data); } catch { /* partial */ }
+          const event = parseStreamData(data);
+          if (event !== undefined) yield event;
         }
       }
     } finally {
@@ -329,11 +423,11 @@ export class AutoRouter {
       body: JSON.stringify(payload),
     });
     if (!res.ok && res.status !== 202) {
-      const err = await errorFrom(res, 'Enqueue batch HTTP');
+      const err = await errorFrom(res, 'Enqueue batch');
       err.message = `Enqueue batch failed (${res.status}): ${typeof err.responseBody === 'string' ? err.responseBody : JSON.stringify(err.responseBody)}`;
       throw err;
     }
-    return await res.json();
+    return await readJson(res, 'Enqueue batch');
   }
 
   /**
@@ -350,16 +444,17 @@ export class AutoRouter {
       headers: this._headers(),
     });
     if (!res.ok) {
-      const err = await errorFrom(res, 'Poll batch HTTP');
+      const err = await errorFrom(res, 'Poll batch');
       err.message = `Poll batch failed (${res.status}): ${typeof err.responseBody === 'string' ? err.responseBody : JSON.stringify(err.responseBody)}`;
       throw err;
     }
-    return await res.json();
+    return await readJson(res, 'Poll batch');
   }
 
   /**
-   * Report an outcome signal for a previous request.
-   * Requires `model` (or legacy `provider`) plus boolean `success` (or numeric `score`, or legacy `signals`).
+   * Report the outcome of a previous request. Requires `model` (or legacy `provider`) plus boolean `success`
+   * (or numeric `score`, or legacy `signals`). The gateway records it and answers `accepted: true, recorded: true`;
+   * a duplicate report for the same request is an HTTP 409 (RouterClientError).
    *
    * @param {Object} params
    * @param {string} params.requestId
@@ -387,7 +482,7 @@ export class AutoRouter {
     };
     const res = await this._fetch(url, { method: 'POST', headers: this._headers(), body: JSON.stringify(body) });
     if (!res.ok) throw await errorFrom(res, 'Outcome report');
-    return await res.json();
+    return await readJson(res, 'Outcome report');
   }
 
   /**
@@ -397,8 +492,8 @@ export class AutoRouter {
   async listModels() {
     const url = `${this.baseUrl}/v1/models`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`List models failed: ${res.status}`);
-    const data = await res.json();
+    if (!res.ok) throw await errorFrom(res, 'List models');
+    const data = await readJson(res, 'List models');
     return data.data || [];
   }
 
@@ -409,8 +504,8 @@ export class AutoRouter {
   async getBenchmarks() {
     const url = `${this.baseUrl}/v1/benchmarks`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Get benchmarks failed: ${res.status}`);
-    const data = await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Get benchmarks');
+    const data = await readJson(res, 'Get benchmarks');
     return data.benchmarks || [];
   }
 
@@ -422,13 +517,13 @@ export class AutoRouter {
   async getSessionHandoff(sessionId) {
     const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/handoff`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Get session handoff failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Get session handoff');
+    return await readJson(res, 'Get session handoff');
   }
 
   /**
-   * Compatibility only: the hosted gateway does not compact or store anything and answers
-   * `{ accepted: false, compacted: false }`.
+   * Compact a session. The gateway compacts the messages and stores an encrypted handoff for the session;
+   * read it back with getSessionHandoff().
    * @param {Object} params
    * @param {string} params.sessionId
    * @param {Array<Object>} params.messages
@@ -442,8 +537,8 @@ export class AutoRouter {
       headers: this._headers(),
       body: JSON.stringify({ messages, user_id: userId }),
     });
-    if (!res.ok) throw new RouterClientError(`Compact session failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Compact session');
+    return await readJson(res, 'Compact session');
   }
 
   /**
@@ -454,8 +549,8 @@ export class AutoRouter {
   async listCustomProviders(userId = 'default_user') {
     const url = `${this.baseUrl}/v1/custom-providers?user_id=${encodeURIComponent(userId)}`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`List custom providers failed: ${res.status}`);
-    const data = await res.json();
+    if (!res.ok) throw await errorFrom(res, 'List custom providers');
+    const data = await readJson(res, 'List custom providers');
     return data.data || [];
   }
 
@@ -471,8 +566,8 @@ export class AutoRouter {
       headers: this._headers(),
       body: JSON.stringify(params),
     });
-    if (!res.ok) throw new RouterClientError(`Register custom provider failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Register custom provider');
+    return await readJson(res, 'Register custom provider');
   }
 
   /**
@@ -484,8 +579,8 @@ export class AutoRouter {
   async deleteCustomProvider(providerId, userId = 'default_user') {
     const url = `${this.baseUrl}/v1/custom-providers/${encodeURIComponent(providerId)}?user_id=${encodeURIComponent(userId)}`;
     const res = await this._fetch(url, { method: 'DELETE', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Delete custom provider failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Delete custom provider');
+    return await readJson(res, 'Delete custom provider');
   }
 
   /**
@@ -495,8 +590,8 @@ export class AutoRouter {
   async getCacheStats() {
     const url = `${this.baseUrl}/v1/cache/stats`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Fetch cache stats failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Fetch cache stats');
+    return await readJson(res, 'Fetch cache stats');
   }
 
   /**
@@ -506,8 +601,8 @@ export class AutoRouter {
   async clearCache() {
     const url = `${this.baseUrl}/v1/cache`;
     const res = await this._fetch(url, { method: 'DELETE', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Clear cache failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Clear cache');
+    return await readJson(res, 'Clear cache');
   }
 
   /**
@@ -517,8 +612,8 @@ export class AutoRouter {
   async getCapacityPool() {
     const url = `${this.baseUrl}/v1/capacity`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Fetch capacity pool failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Fetch capacity pool');
+    return await readJson(res, 'Fetch capacity pool');
   }
 
   /**
@@ -535,8 +630,8 @@ export class AutoRouter {
       headers: this._headers(),
       body: JSON.stringify({ code, user_id: userId }),
     });
-    if (!res.ok) throw new RouterClientError(`Redeem license failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Redeem license');
+    return await readJson(res, 'Redeem license');
   }
 
   /**
@@ -548,15 +643,15 @@ export class AutoRouter {
     if (!userId) {
       // The server only allows the caller's own id; resolve it from /v1/auth/me.
       const meRes = await this._fetch(`${this.baseUrl}/v1/auth/me`, { method: 'GET', headers: this._headers() });
-      if (!meRes.ok) throw new RouterClientError(`Fetch user license failed: ${meRes.status}`, meRes.status);
-      const me = await meRes.json();
+      if (!meRes.ok) throw await errorFrom(meRes, 'Fetch user license');
+      const me = await readJson(meRes, 'Fetch user license');
       userId = me?.user?.id;
       if (!userId) throw new RouterClientError('Fetch user license failed: could not resolve current user id');
     }
     const url = `${this.baseUrl}/v1/licenses/user/${encodeURIComponent(userId)}`;
     const res = await this._fetch(url, { method: 'GET', headers: this._headers() });
-    if (!res.ok) throw new RouterClientError(`Fetch user license failed: ${res.status}`);
-    return await res.json();
+    if (!res.ok) throw await errorFrom(res, 'Fetch user license');
+    return await readJson(res, 'Fetch user license');
   }
 }
 
