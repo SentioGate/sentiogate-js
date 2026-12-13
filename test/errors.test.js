@@ -146,6 +146,11 @@ test('default timeout 130 s (room for long-running requests); LICENSE ships', ()
 
 // ---- Review fixes (sdk-js) -------------------------------------------------------------------------------
 
+// The fake fetches below open no socket, and AbortSignal.timeout() does not keep Node's event loop alive, so
+// without this the test runner can see an empty loop and cancel a test that is still waiting for its timeout.
+const keepAlive = setInterval(() => {}, 1000);
+test.after(() => clearInterval(keepAlive));
+
 const hangingFetch = (url, init) => new Promise((_, reject) => {
   init.signal.addEventListener('abort', () => reject(init.signal.reason));
 });
